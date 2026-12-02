@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - run: python -W error::ResourceWarning -m unittest -v
+
+  end-to-end:
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use small models so CI stays fast
+        run: |
+          cp .env.example .env
+          sed -i 's/^EMBED_MODEL=.*/EMBED_MODEL=all-minilm/; s/^CHAT_MODEL=.*/CHAT_MODEL=qwen2.5:0.5b/' .env
+      - name: Start the stack
+        run: docker compose up -d --build
+      - name: Wait for the API (models are downloaded first)
+        run: |
+          for i in $(seq 1 120); do
+            curl -fsS localhost:8000/health && exit 0
+            sleep 5
+          done
+          docker compose logs
+          exit 1
+      - name: Upload a document and ask about it
+        run: |
+          curl -fsS -X POST "localhost:8000/documents?name=handbook.txt" --data-binary @tests/fixtures/handbook.txt
+          curl -fsS -X POST localhost:8000/ask -H 'Content-Type: application/json' \
+            -d '{"question": "How many days of paid annual leave do employees get?"}' | tee answer.json
+          python3 - <<'PY'
+          import json
+          r = json.load(open("answer.json"))
+          assert r["answer"].strip(), "empty answer"
+          assert r["sources"], "no sources returned"
+          assert r["sources"][0]["document"] == "handbook.txt"
+          assert any("20 days" in s["text"] for s in r["sources"]), "the right passage was not retrieved"
+          print("Answer:", r["answer"])
+          PY
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs
+      - name: Stop
+        if: always()
+        run: docker compose down -v
