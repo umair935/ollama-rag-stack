@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ask your documents</title>
+<style>
+  :root { --bg: #f6f7f9; --card: #fff; --text: #16181d; --muted: #646b76; --line: #dfe2e7; --accent: #2f54eb; --error: #c62828; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1115; --card: #171a20; --text: #e8eaee; --muted: #9aa1ab; --line: #2a2f37; --accent: #7c95ff; --error: #ff8a80; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 1040px; margin: 0 auto; padding: 32px 20px 64px; display: grid; grid-template-columns: 300px 1fr; gap: 24px; }
+  h1 { grid-column: 1 / -1; margin: 0; font-size: 26px; }
+  h2 { margin: 0 0 12px; font-size: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .drop { display: block; border: 1.5px dashed var(--line); border-radius: 10px; padding: 18px; text-align: center; cursor: pointer; }
+  .drop:hover, .drop.over { border-color: var(--accent); }
+  .drop input { display: none; }
+  ul { list-style: none; padding: 0; margin: 14px 0 0; }
+  li.doc { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; }
+  li.doc button { background: none; border: 0; color: var(--muted); cursor: pointer; font: inherit; }
+  li.doc button:hover { color: var(--error); }
+  form { display: flex; gap: 8px; }
+  textarea { flex: 1; font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; resize: vertical; min-height: 48px; }
+  button.primary { background: var(--accent); color: #fff; border: 0; border-radius: 10px; padding: 0 18px; font: inherit; font-weight: 600; cursor: pointer; }
+  button.primary:disabled { opacity: .6; cursor: wait; }
+  .answer { white-space: pre-wrap; margin-top: 16px; }
+  .sources { margin-top: 16px; display: grid; gap: 8px; }
+  details { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; font-size: 14px; }
+  summary { cursor: pointer; }
+  .status { min-height: 1.4em; margin-top: 10px; font-size: 14px; }
+  .error { color: var(--error); }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Ask your documents</h1>
+
+  <section class="card">
+    <h2>Documents</h2>
+    <label class="drop" id="drop">
+      <input type="file" id="file" accept=".pdf,.txt,.md" multiple>
+      <strong>Add PDF, TXT or MD</strong><br><span class="muted">Click or drop files here</span>
+    </label>
+    <p class="status" id="upload-status" role="status"></p>
+    <ul id="docs"></ul>
+  </section>
+
+  <section class="card">
+    <h2>Question</h2>
+    <form id="ask">
+      <textarea id="question" placeholder="What does the report say about the budget?" required></textarea>
+      <button class="primary" type="submit" id="ask-btn">Ask</button>
+    </form>
+    <p class="status" id="ask-status" role="status"></p>
+    <div class="answer" id="answer"></div>
+    <div class="sources" id="sources"></div>
+    <p class="muted" id="models"></p>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+async function loadDocs() {
+  const docs = await api("/documents");
+  $("docs").innerHTML = docs.length
+    ? docs.map((d) => `<li class="doc"><span>${esc(d.name)}<br><span class="muted">${d.pages} page(s), ${d.chunks} chunks</span></span>
+        <button data-id="${d.id}" aria-label="Remove ${esc(d.name)}">Remove</button></li>`).join("")
+    : '<li class="muted">No documents yet.</li>';
+}
+
+async function upload(files) {
+  for (const file of files) {
+    $("upload-status").className = "status";
+    $("upload-status").textContent = `Indexing ${file.name}… large PDFs can take a minute.`;
+    try {
+      const r = await api(`/documents?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
+      $("upload-status").textContent = `Added ${r.name}: ${r.chunks} chunks from ${r.pages} page(s).`;
+    } catch (e) {
+      $("upload-status").className = "status error";
+      $("upload-status").textContent = e.message;
+    }
+    await loadDocs();
+  }
+}
+
+$("file").addEventListener("change", (e) => { upload(e.target.files); e.target.value = ""; });
+const drop = $("drop");
+["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", (e) => upload(e.dataTransfer.files));
+
+$("docs").addEventListener("click", async (e) => {
+  const id = e.target.dataset && e.target.dataset.id;
+  if (!id) return;
+  await api(`/documents/${id}`, { method: "DELETE" });
+  loadDocs();
+});
+
+$("ask").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const question = $("question").value.trim();
+  if (!question) return;
+  $("ask-btn").disabled = true;
+  $("ask-status").className = "status";
+  $("ask-status").textContent = "Thinking… the first answer is slower while the model loads.";
+  $("answer").textContent = "";
+  $("sources").innerHTML = "";
+  try {
+    const r = await api("/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }) });
+    $("ask-status").textContent = "";
+    $("answer").textContent = r.answer;
+    $("sources").innerHTML = r.sources.map((s) =>
+      `<details><summary>[${s.n}] ${esc(s.document)}, page ${s.page} <span class="muted">(match ${s.score})</span></summary><p>${esc(s.text)}</p></details>`).join("");
+  } catch (err) {
+    $("ask-status").className = "status error";
+    $("ask-status").textContent = err.message;
+  } finally {
+    $("ask-btn").disabled = false;
+  }
+});
+$("question").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("ask").requestSubmit(); }
+});
+
+api("/health").then((h) => { $("models").textContent = `Embeddings: ${h.embed_model}. Answers: ${h.chat_model}. Everything runs locally.`; }).catch(() => {});
+loadDocs().catch((e) => { $("upload-status").className = "status error"; $("upload-status").textContent = e.message; });
+</script>
+</body>
+</html>
